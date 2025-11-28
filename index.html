@@ -5756,6 +5756,7 @@ filter: drop-shadow(0 4px 6px rgba(0,0,0,0.25));
     box-sizing: border-box; /* 确保内边距计算正确 */
     /* --- 修改结束 --- */
     box-shadow: 0 0 15px rgba(0,0,0,0.1);
+    overflow-y: auto; /* 菜单内容较多时允许滚动 */
 }
 
 .forum-side-menu.show {
@@ -14347,13 +14348,24 @@ filter: drop-shadow(0 4px 6px rgba(0,0,0,0.25));
                  <div class="form-hint">留空则自动使用上方的主 API Key</div>
             </div>
             
-             <!-- 翻译 模型名称 -->
-             <div class="form-group-row column-layout">
-                 <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+            <!-- 翻译 模型名称 -->
+            <div class="form-group-row column-layout">
+                <div style="width: 100%;">
                     <label class="form-label">模型名称</label>
-                    <input type="text" class="form-input" id="translationModelName" placeholder="留空默认使用主生成配置">
+                    <div class="model-select-container" style="flex: 1; position: relative; margin-top: 6px;">
+                        <input type="text" class="form-input" id="translationModelName" placeholder="点击选择或输入" readonly onclick="toggleTranslationModelDropdown()" style="padding-right: 25px;">
+                        <span class="select-arrow" onclick="toggleTranslationModelDropdown()">
+                            <i class="ri-arrow-down-s-line"></i>
+                        </span>
+                        <div class="model-dropdown bw-dropdown" id="translationModelDropdown"></div>
+                    </div>
                 </div>
-                 <div class="form-hint">建议使用 gpt-3.5-turbo 或 haiku 以节省成本</div>
+                <div class="form-hint">建议使用 gpt-3.5-turbo 或 haiku 以节省成本</div>
+            </div>
+            <div class="form-group-row" style="padding-top: 0; border-bottom: none;">
+                <button class="bw-action-btn solid-outline" onclick="fetchTranslationModels()">
+                    <i class="ri-download-cloud-2-line" style="margin-right: 5px;"></i> 拉取翻译模型
+                </button>
             </div>
         </div>
 
@@ -16756,11 +16768,19 @@ onchange="handleFriendAvatarUpload(event)"><span id="friendAvatarPreview">+</spa
         <!-- 国籍功能模式选择（仅在开启时显示） -->
         <div id="forumCountryFilterOptions" style="display: none;">
             <div style="margin-bottom: 10px;">
-                <label style="font-size: 13px; color: #666;">功能模式：</label>
+                <label style="font-size: 13px; color: #666;">主贴生成模式：</label>
                 <select id="forumCountryFilterModeSelect" onchange="handleForumCountryFilterModeChange()" style="width: 100%; padding: 6px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; margin-top: 4px;">
-                    <option value="full">完全启用（过滤 + 按配比生成）</option>
-                    <option value="prompt_only">仅按配比生成（不过滤，全部显示）</option>
+                    <option value="pipeline">流水线模式（分国并行生成，更精准）</option>
+                    <option value="traditional">传统模式（一锅炖生成，更快速）</option>
                 </select>
+            </div>
+            <div style="margin-bottom: 10px;">
+                <label style="font-size: 13px; color: #666;">评论生成模式：</label>
+                <select id="forumCommentModeSelect" onchange="handleForumCommentModeChange()" style="width: 100%; padding: 6px 10px; border: 1px solid #ddd; border-radius: 6px; font-size: 13px; margin-top: 4px;">
+                    <option value="traditional">默认模式（一次性生成全部评论）</option>
+                    <option value="pipeline">流水线模式（实验功能，分国逐批生成）</option>
+                </select>
+                <small style="display: block; margin-top: 4px; color: #999;">评论流水线将优先按国籍拆分语气；若暂不需要，可保持默认模式。</small>
             </div>
             <!-- 事件发生国选择 -->
             <div style="margin-bottom: 12px;">
@@ -16778,7 +16798,7 @@ onchange="handleFriendAvatarUpload(event)"><span id="friendAvatarPreview">+</spa
                 <button type="button" onclick="selectAllForumCountries()">全选</button>
                 <button type="button" onclick="clearForumCountrySelection()">清空</button>
             </div>
-            <small>事件发生国占比50%，其余按所选国家平均分配。开启流水线模式后，会按国家分批并行生成。</small>
+            <small>事件发生国占比50%，其余按所选国家平均分配。流水线模式会按国家分批并行生成，传统模式则一次性生成所有。</small>
         </div>
     </div>
     <div class="forum-menu-item" onclick="openForumRules()">论坛规则</div>
@@ -18451,8 +18471,8 @@ function applyForumCountryMetadata(post, worldviewId) {
     const fallbackCode = getWorldviewPrimaryCountry(worldviewId);
     let sanitizedCode = sanitizeForumCountryCode(post.countryCode || fallbackCode);
     
-    // 当国籍功能开启且为"完全启用"模式时，强制映射到勾选列表中的国籍
-    if (forumSettings.countryFilterEnabled && forumSettings.countryFilterMode === 'full') {
+    // 当国籍功能开启时，强制映射到勾选列表中的国籍
+    if (forumSettings.countryFilterEnabled) {
         const allowedCodes = sanitizeForumCountryCodes(forumSettings.selectedCountryCodes);
         if (allowedCodes.length > 0 && !allowedCodes.includes(sanitizedCode)) {
             // 国籍不在勾选列表中，按轮询方式映射到列表中的某个国籍
@@ -18716,8 +18736,8 @@ function toggleCommentTranslation(event, postId, commentId) {
 }
 
 function filterPostsByCountry(posts = []) {
-    // 如果国籍功能关闭，或者模式为"仅prompt注入"，则不过滤，直接返回全部帖子
-    if (!forumSettings.countryFilterEnabled || forumSettings.countryFilterMode === 'prompt_only') {
+    // 如果国籍功能关闭，则不过滤，直接返回全部帖子
+    if (!forumSettings.countryFilterEnabled) {
         return posts;
     }
     
@@ -18754,7 +18774,8 @@ let forumSettings = {
     netSlangEnabled: false,  // 论坛网感开关
     activeNetSlangIds: [],    // 论坛启用的梗库ID列表
     countryFilterEnabled: false, // 国籍功能总开关
-    countryFilterMode: 'full',   // 国籍功能模式：'full' = 过滤+prompt注入，'prompt_only' = 仅prompt注入不过滤
+    countryFilterMode: 'pipeline',   // 帖子生成模式：'pipeline' 或 'traditional'
+    commentGenerationMode: 'traditional', // 评论生成模式：默认一次生成，可独立设置
     eventCountryCode: ''         // 事件发生国代码（空字符串表示自动从世界观读取）
 };
 
@@ -20318,7 +20339,8 @@ const defaultForumSettings = {
     netSlangEnabled: false,
     activeNetSlangIds: [],
     countryFilterEnabled: false,
-    countryFilterMode: 'full'
+    countryFilterMode: 'pipeline',
+    commentGenerationMode: 'traditional'
 };
 forumSettings = { ...defaultForumSettings, ...(settings.forumSettings || {}) };
 // 兼容旧数据，如果只存在 worldviewId，就把它赋值给三个新版块
@@ -20342,7 +20364,15 @@ if (forumSettings.countryFilterEnabled === undefined) {
     forumSettings.countryFilterEnabled = false;
 }
 if (!forumSettings.countryFilterMode) {
-    forumSettings.countryFilterMode = 'full';
+    forumSettings.countryFilterMode = 'pipeline';
+}
+if (forumSettings.countryFilterMode === 'full') {
+    forumSettings.countryFilterMode = 'pipeline';
+} else if (forumSettings.countryFilterMode === 'prompt_only') {
+    forumSettings.countryFilterMode = 'traditional';
+}
+if (!forumSettings.commentGenerationMode) {
+    forumSettings.commentGenerationMode = 'traditional';
 }
 
 currentForumPosts = (settings.currentForumPosts || []).map(post => applyForumCountryMetadata(post, forumSettings.recommendedWorldviewId));
@@ -27443,6 +27473,79 @@ async function fetchModels() {
     }
 }
 
+function toggleTranslationModelDropdown() {
+    const dropdown = document.getElementById('translationModelDropdown');
+    if (dropdown) {
+        dropdown.classList.toggle('show');
+    }
+}
+
+function selectTranslationModel(modelName) {
+    const input = document.getElementById('translationModelName');
+    if (input) {
+        input.value = modelName;
+    }
+    const dropdown = document.getElementById('translationModelDropdown');
+    if (dropdown) {
+        dropdown.classList.remove('show');
+    }
+}
+
+async function fetchTranslationModels() {
+    const translationEndpoint = document.getElementById('translationApiEndpoint').value.trim();
+    const translationApiKey = document.getElementById('translationApiKey').value.trim();
+    const fallbackApiUrl = document.getElementById('apiUrl').value.trim();
+    const fallbackApiKey = document.getElementById('apiKey').value.trim();
+
+    const apiUrl = translationEndpoint || fallbackApiUrl;
+    const apiKey = translationApiKey || fallbackApiKey;
+
+    if (!apiUrl || !apiKey) {
+        return showAlert('请先填写翻译 API 或主 API 的地址与密钥');
+    }
+
+    const overlay = document.getElementById('loadingOverlay');
+    if (overlay) {
+        overlay.innerHTML = `
+            <div class="loading-spinner" style="border-top-color: #333; border-right-color: transparent; border-bottom-color: transparent; border-left-color: transparent;"></div>
+            <p>正在拉取翻译模型...</p>
+        `;
+        overlay.style.backgroundColor = 'rgba(248, 248, 248, 0.8)';
+        overlay.style.display = 'flex';
+        overlay.style.opacity = '1';
+    }
+
+    try {
+        const response = await fetch(`${apiUrl}/models`, { headers: { 'Authorization': `Bearer ${apiKey}` } });
+        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+        const data = await response.json();
+        const modelList = Array.isArray(data.data) ? data.data : [];
+
+        const dropdown = document.getElementById('translationModelDropdown');
+        if (dropdown) {
+            dropdown.innerHTML = '';
+            modelList.forEach(model => {
+                const option = document.createElement('div');
+                option.className = 'model-option';
+                option.textContent = model.id;
+                option.onclick = () => selectTranslationModel(model.id);
+                dropdown.appendChild(option);
+            });
+        }
+
+        showAlert(`翻译模型拉取成功，共 ${modelList.length} 个`);
+    } catch (error) {
+        showAlert(`拉取翻译模型失败: ${error.message}`);
+    } finally {
+        if (overlay) {
+            overlay.style.opacity = '0';
+            setTimeout(() => {
+                overlay.style.display = 'none';
+            }, 500);
+        }
+    }
+}
+
         async function toggleTimePerception() {
             aiTimePerceptionEnabled = document.getElementById('aiTimePerceptionToggle').checked;
             await saveApiSettings();
@@ -28246,6 +28349,11 @@ let currentReplyingTo = {
             if (dropdown && select && dropdown.classList.contains('show') && !select.contains(event.target) && !dropdown.contains(event.target)) {
                 dropdown.classList.remove('show');
             }
+    const translationDropdown = document.getElementById('translationModelDropdown');
+    const translationSelect = document.getElementById('translationModelName');
+    if (translationDropdown && translationSelect && translationDropdown.classList.contains('show') && !translationSelect.contains(event.target) && !translationDropdown.contains(event.target)) {
+        translationDropdown.classList.remove('show');
+    }
         });
         
         // --- Transfer Functions ---
@@ -35070,7 +35178,7 @@ async function refreshForumTimeline() {
         let postsData;
         
         // ========== 流水线分国生成模式 ==========
-        if (forumSettings.countryFilterEnabled) {
+        if (forumSettings.countryFilterEnabled && forumSettings.countryFilterMode === 'pipeline') {
             try {
                 const pipelineResult = await generatePostsByCountryPipeline({
                     totalPosts: 20,
@@ -35389,6 +35497,11 @@ async function generatePostComments(postId) {
 
     const settings = await dbManager.get('apiSettings', 'settings');
     if (!settings.apiUrl || !settings.apiKey) return;
+    
+    if (forumSettings.commentGenerationMode === 'pipeline') {
+        console.warn('评论流水线模式暂未实现，自动回退到默认模式。');
+        showToast('评论流水线模式开发中，已临时使用默认模式生成评论。');
+    }
 
     // ▼▼▼ 修复世界观获取逻辑：针对不同 section 使用正确的世界观 ▼▼▼
     let worldviewId;
@@ -35847,7 +35960,11 @@ function openForumSideMenu() {
     }
     const countryFilterModeSelect = document.getElementById('forumCountryFilterModeSelect');
     if (countryFilterModeSelect) {
-        countryFilterModeSelect.value = forumSettings.countryFilterMode || 'full';
+        countryFilterModeSelect.value = forumSettings.countryFilterMode || 'pipeline';
+    }
+    const commentModeSelect = document.getElementById('forumCommentModeSelect');
+    if (commentModeSelect) {
+        commentModeSelect.value = forumSettings.commentGenerationMode || 'traditional';
     }
     const countryFilterOptions = document.getElementById('forumCountryFilterOptions');
     if (countryFilterOptions) {
@@ -36003,8 +36120,21 @@ async function handleForumCountryFilterModeChange() {
     await saveData();
     refreshForumViewsForCountryFilter();
     
-    const modeDesc = forumSettings.countryFilterMode === 'full' ? '完全启用（过滤+按配比生成）' : '仅按配比生成（不过滤）';
+    const modeDesc = forumSettings.countryFilterMode === 'pipeline'
+        ? '流水线模式（分国并行生成）'
+        : '传统模式（一锅炖生成）';
     showToast(`已切换为：${modeDesc}`);
+}
+
+async function handleForumCommentModeChange() {
+    const modeSelect = document.getElementById('forumCommentModeSelect');
+    forumSettings.commentGenerationMode = modeSelect.value;
+    
+    await saveData();
+    const modeDesc = forumSettings.commentGenerationMode === 'pipeline'
+        ? '评论流水线模式（按国籍逐批生成）'
+        : '评论默认模式（一次性生成）';
+    showToast(`评论已切换为：${modeDesc}`);
 }
 
 // 打开角色选择弹窗
@@ -36951,7 +37081,7 @@ const forumRulesPrompt = forumRules.length > 0
 let postsData;
 
 // ========== 流水线分国生成模式 ==========
-if (forumSettings.countryFilterEnabled) {
+if (forumSettings.countryFilterEnabled && forumSettings.countryFilterMode === 'pipeline') {
     try {
         const pipelineResult = await generatePostsByCountryPipeline({
             totalPosts: 20,
@@ -37430,6 +37560,10 @@ function renderFollowingTimeline() {
 async function saveApiPreset() {
     const apiUrl = document.getElementById('apiUrl').value.trim();
     const apiKey = document.getElementById('apiKey').value.trim();
+    const translationEndpoint = document.getElementById('translationApiEndpoint').value.trim();
+    const translationApiKey = document.getElementById('translationApiKey').value.trim();
+    const translationModel = document.getElementById('translationModelName').value.trim();
+    const translationLang = document.getElementById('translationTargetLang').value;
 
     if (!apiUrl || !apiKey) {
         return showAlert('API地址和密钥不能为空！');
@@ -37445,7 +37579,11 @@ async function saveApiPreset() {
             id: generateUniqueId(),
             name: presetName.trim(),
             apiUrl: apiUrl,
-            apiKey: apiKey
+            apiKey: apiKey,
+            translationApiEndpoint: translationEndpoint,
+            translationApiKey: translationApiKey,
+            translationModelName: translationModel,
+            translationTargetLang: translationLang
         };
 
         apiPresets.push(newPreset);
@@ -37506,6 +37644,12 @@ function selectApiPreset(presetId) {
 
     document.getElementById('apiUrl').value = selected.apiUrl;
     document.getElementById('apiKey').value = selected.apiKey;
+    document.getElementById('translationApiEndpoint').value = selected.translationApiEndpoint || '';
+    document.getElementById('translationApiKey').value = selected.translationApiKey || '';
+    document.getElementById('translationModelName').value = selected.translationModelName || '';
+    if (selected.translationTargetLang) {
+        document.getElementById('translationTargetLang').value = selected.translationTargetLang;
+    }
 
     closeApiPresetSelector();
     showToast(`已应用预设：“${selected.name}”`);
@@ -41540,7 +41684,7 @@ async function generatePostsForTrend(trendKeyword, categoryKey = defaultTrendTab
     const sectionKey = worldviewSettingKey === 'gossipWorldviewId' ? 'gossip' : (worldviewSettingKey === 'followingWorldviewId' ? 'following' : 'recommended');
 
     // ========== 流水线分国生成模式 ==========
-    if (forumSettings.countryFilterEnabled) {
+    if (forumSettings.countryFilterEnabled && forumSettings.countryFilterMode === 'pipeline') {
         try {
             const pipelineResult = await generatePostsByCountryPipeline({
                 totalPosts: 10,
